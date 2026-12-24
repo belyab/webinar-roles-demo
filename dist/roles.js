@@ -136,22 +136,40 @@ function openRoleEditor(person) {
   dialog.focus();
 }
 let personActionsMenu=null;
-function showPersonActions(button, person) {
+function closePersonActions(){
   personActionsMenu?.remove();
+  personActionsMenu=null;
+}
+function showPersonActions(button, person) {
+  closePersonActions();
   const popup=document.createElement('div');
   popup.className='person-actions-menu';
-  popup.innerHTML='<button type="button">Сменить роль</button>';
+  popup.innerHTML='<button type="button" class="person-change-role">Сменить роль</button>';
+  if(button.closest('.presenter-person')){
+    popup.classList.add('presenter-actions-menu');
+    popup.innerHTML=`
+      <button type="button" class="person-action-row person-change-role">
+        <span class="kit-icon24" aria-hidden="true">&#xeb6b;</span>Сменить роль
+        <span class="person-action-arrow kit-icon" aria-hidden="true">&#xe9ab;</span>
+      </button>
+      <div class="person-action-row"><span class="kit-icon24" aria-hidden="true">&#xea64;</span>Отправить приглашение</div>
+      <div class="person-action-row"><span class="kit-icon24" aria-hidden="true">&#xe65d;</span>Отправить сообщение</div>
+      <div class="person-action-row"><span class="kit-icon24" aria-hidden="true">&#xe616;</span>Подтвердить участие</div>
+      <div class="person-action-row"><span class="kit-icon24" aria-hidden="true">&#xe693;</span>Видеозвонок</div>
+      <div class="person-action-row person-action-danger"><span class="kit-icon24" aria-hidden="true">&#xe65c;</span>Удалить</div>
+      <button type="button" class="person-actions-close" aria-label="Закрыть меню"><img src="assets/quick-contact-close.svg" alt=""></button>`;
+    popup.querySelector('.person-actions-close').addEventListener('click',()=>{closePersonActions();button.focus();});
+  }
   stage.append(popup);
   const a=button.getBoundingClientRect(),s=stage.getBoundingClientRect();
   popup.style.left=`${Math.max(0,a.right-s.left-popup.offsetWidth)}px`;
   popup.style.top=`${Math.min(a.bottom-s.top,stage.clientHeight-popup.offsetHeight)}px`;
-  popup.firstElementChild.addEventListener('click',()=>{popup.remove();personActionsMenu=null;openRoleEditor(person);});
+  popup.querySelector('.person-change-role').addEventListener('click',()=>{closePersonActions();openRoleEditor(person);});
   personActionsMenu=popup;
 }
 document.addEventListener('click',e=>{
   if(personActionsMenu&&!personActionsMenu.contains(e.target)&&!e.target.closest('[data-edit-person]')){
-    personActionsMenu.remove();
-    personActionsMenu=null;
+    closePersonActions();
   }
 });
 let showBlankHost=false;
@@ -255,7 +273,7 @@ selfHost.addEventListener('click',()=>openPresenterEditor(0,demoAuthor));
 const roleButton=hostTitle.querySelector('.icon:not(.search)');roleButton.title='Добавить роль';roleButton.setAttribute('aria-label','Добавить роль');roleButton.setAttribute('aria-haspopup','menu');roleButton.setAttribute('aria-expanded','false');roleButton.addEventListener('click',e=>{e.stopPropagation();openRoleMenu(roleButton);});
 hostTitle.querySelector('.round').addEventListener('click',()=>{closeMenu();closeContacts();closePresenterEditor();showBlankHost=true;blankHost.querySelectorAll('input').forEach(input=>input.value='');renderGroups();});
 document.addEventListener('click',e=>{if(menu&&!menu.contains(e.target)&&!roleButton.contains(e.target))closeMenu();});
-document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeMenu();closeContacts();closePresenterEditor();}});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeMenu();closeContacts();closePresenterEditor();closePersonActions();}});
 const modeRadios=document.querySelectorAll('input[name=representation]');modeRadios[1].disabled=false;
 function applyMode(mode){
   resetBroadcast();

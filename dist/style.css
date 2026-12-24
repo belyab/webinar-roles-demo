@@ -234,3 +234,20 @@ body{font-family:Inter,Arial,sans-serif;min-height:100vh;background:url(assets/2
 }
 .picker-rail .picker-close{position:absolute;top:6px;left:10px;width:28px;height:28px;border-radius:50%}
 .picker-rail .picker-close:hover{background:#05121e0a}
+.person-actions-menu.presenter-actions-menu{
+  width:277px;padding:12px 8px;display:grid;gap:6px;
+  box-shadow:0 0 23px #0000001f,0 0 7.5px #0000001f;
+  font-family:Inter,Arial,sans-serif;font-size:16px;font-weight:400;
+  letter-spacing:-.0141em;color:#000
+}
+.presenter-actions-menu .person-action-row{
+  min-height:32px;padding:0 8px 0 12px;display:flex;align-items:center;
+  gap:8px;white-space:nowrap;border-radius:16px;text-align:left;letter-spacing:inherit
+}
+.presenter-actions-menu .kit-icon24,.presenter-actions-menu .person-action-arrow{color:#656c87}
+.presenter-actions-menu .person-action-arrow{margin-left:auto;margin-right:12px}
+.presenter-actions-menu .person-action-danger .kit-icon24{color:#c2140a}
+.presenter-actions-menu .person-actions-close{
+  position:absolute;right:-14px;top:8px;width:28px;height:28px;
+  display:grid;place-items:center;padding:0;border-radius:50%;background:#cdcdcdcc
+}
