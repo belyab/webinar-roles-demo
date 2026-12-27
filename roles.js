@@ -51,11 +51,17 @@ const people = [
 const roleIcon = (role,large=false) => `<span class="${large?'kit-icon24':'kit-icon'} role-glyph" ${!large?'data-role-info tabindex="0"':`title="${esc(role.name)}"`} aria-label="${esc(role.name)}">${String.fromCodePoint(role.icon)}</span>`;
 const esc = s => String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 // Generated portrait sheets keep each fictional person's image consistent in every view.
+function initialsAvatar(name){
+  const words=name.normalize('NFC').match(/[\p{L}\p{M}]+(?:[-’'][\p{L}\p{M}]+)*/gu)||[];
+  const letters=words.slice(0,2).map(word=>Array.from(word)[0]).join('').toUpperCase();
+  return `<span class="contact-avatar initials-avatar" aria-hidden="true">${esc(letters||'?')}</span>`;
+}
 const avatar = p => {
   if(p.avatarSrc)return `<img class="contact-avatar" src="${esc(p.avatarSrc)}" alt="">`;
+  if(p.id.startsWith('manual-')||p.id.startsWith('import-'))return initialsAvatar(p.name);
   const names=[...people.map(person=>person.name),...quickContacts.map(person=>person.name),...participantNames];
-  const name=String(p.name||'');let i=names.indexOf(name);
-  if(i<0)i=Array.from(name).reduce((sum,ch)=>(sum*31+ch.codePointAt(0))>>>0,0)%40;
+  const i=p.id==='webinar-author'?7:names.indexOf(p.name);
+  if(i<0)return initialsAvatar(p.name);
   const sheet=i<25?'a':'b',columns=i<25?5:4,cell=i<25?i:i-25;
   const x=cell%columns*100/(columns-1),y=Math.floor(cell/columns)*100/(columns-1);
   return `<span class="contact-avatar generated-portrait" aria-hidden="true" style="--portrait-sheet:var(--portrait-sheet-${sheet});--portrait-size:${columns*100}%;--portrait-x:${x}%;--portrait-y:${y}%"></span>`;
@@ -67,20 +73,16 @@ const blankHost = hostSection.querySelector('.person');
 const chips = hostSection.querySelector('.chips');
 const rolesContainer = document.createElement('div'); rolesContainer.className='role-groups'; chips.before(rolesContainer);
 const selectedByRole = new Map(roleConfig.map(r=>[r.name,[]]));
-const roleOrder = new Map();
+// The role list defines display priority regardless of selection order.
 function assignedRoles(person) {
-  const actual = roleConfig.filter(r=>selectedByRole.get(r.name).some(p=>p.id===person.id)).map(r=>r.name);
-  const ordered = roleOrder.get(person.id) || [];
-  return [...ordered.filter(name=>actual.includes(name)),...actual.filter(name=>!ordered.includes(name))];
+  return roleConfig.filter(r=>selectedByRole.get(r.name).some(p=>p.id===person.id)).map(r=>r.name);
 }
 function primaryRole(person) {
-  const roles = assignedRoles(person);
-  return roles.find(isOrganizer) || roles[0];
+  return assignedRoles(person)[0];
 }
 function updatePersonRoles(person, names) {
   const assigned=[...new Set(names.map(name=>name==='Режиссёр'?'Администратор':name))];
   if(!assigned.length)assigned.push('Участник');
-  roleOrder.set(person.id, assigned);
   for (const [name, list] of selectedByRole) {
     if(!assigned.includes(name))selectedByRole.set(name,list.filter(p=>p.id!==person.id));
     else if(!list.some(p=>p.id===person.id))list.push(person);
@@ -96,14 +98,16 @@ const roleMenuDescriptions={
 function roleMenuText(role){
   return `<span class="role-menu-copy"><span class="role-menu-name">${role.name}</span><span class="role-menu-description">${esc(roleMenuDescriptions[role.name]||role.text)}</span></span>`;
 }
-function openRoleEditor(person) {
+let roleSubmenu=null;
+function openRoleEditor(person,anchor=null) {
+  if(anchor&&roleSubmenu)return;
   if(!assignedRoles(person).some(name=>canEditRole(person,name))&&!roleConfig.some(r=>canEditRole(person,r.name)))return;
   const dialog=document.createElement('dialog');
   dialog.className='role-editor role-change-menu';
   dialog.tabIndex=-1;
-  const original=assignedRoles(person);
+  const original=assignedRoles(person).filter(name=>name!=='Участник');
   const selected=new Set(original);
-  const order=['Ведущий','Модератор','Участник','Спикер','Администратор','Менеджер','Слушатель'];
+  const order=['Ведущий','Модератор','Спикер','Администратор','Менеджер','Слушатель'];
   dialog.innerHTML=`<form method="dialog"><header class="role-editor-heading"><span>Добавьте или смените роль</span><button type="button" class="role-editor-reset kit-icon" aria-label="Сбросить изменения" disabled>&#xe629;</button><button type="submit" class="role-editor-apply kit-icon" value="apply" aria-label="Сохранить роли" hidden>&#xe75e;</button></header><div class="role-editor-list">${order.map(name=>{
     const r=roleConfig.find(role=>role.name===name);
     const locked=!canEditRole(person,name)||(selected.has(name)&&fullBroadcast(name)&&broadcastState==='live');
@@ -121,6 +125,11 @@ function openRoleEditor(person) {
     if(input.type!=='checkbox')return;
     if(input.checked)selected.add(input.value);
     else selected.delete(input.value);
+    const item=input.closest('.role-editor-item');
+    if(!input.checked&&item.matches(':hover')){
+      item.classList.add('just-unchecked');
+      item.addEventListener('pointerleave',()=>item.classList.remove('just-unchecked'),{once:true});
+    }
     updateActions();
   });
   reset.addEventListener('click',()=>{
@@ -130,13 +139,43 @@ function openRoleEditor(person) {
     updateActions();
   });
   dialog.addEventListener('click',e=>{if(e.target===dialog)dialog.close();});
-  dialog.addEventListener('close',()=>{if(dialog.returnValue==='apply')updatePersonRoles(person,[...selected]);dialog.remove();});
+  dialog.addEventListener('close',()=>{
+    if(dialog===roleSubmenu)roleSubmenu=null;
+    dialog.remove();
+    anchor?.setAttribute('aria-expanded','false');
+    if(dialog.returnValue==='apply'){
+      closePersonActions();
+      updatePersonRoles(person,[...selected]);
+    }
+  });
+  if(anchor){
+    roleSubmenu=dialog;
+    dialog.classList.add('role-change-submenu');
+    const popup=anchor.closest('.person-actions-menu');
+    stage.append(dialog);
+    dialog.open=true;
+    const gap=5;
+    const width=dialog.offsetWidth;
+    const stageBounds=stage.getBoundingClientRect();
+    let left=popup.getBoundingClientRect().left-stageBounds.left;
+    if(left<width+gap+6){
+      left=Math.min(width+gap+6,stage.clientWidth-popup.offsetWidth-14);
+      popup.style.left=`${Math.max(0,left)}px`;
+    }
+    const bounds=popup.getBoundingClientRect();
+    dialog.style.left=`${Math.max(0,left-width-gap)}px`;
+    dialog.style.top=`${Math.max(0,Math.min(bounds.top-stageBounds.top-102,stage.clientHeight-dialog.offsetHeight-6))}px`;
+    anchor.setAttribute('aria-expanded','true');
+    return;
+  }
   document.body.append(dialog);
   dialog.showModal();
   dialog.focus();
 }
 let personActionsMenu=null;
 function closePersonActions(){
+  roleSubmenu?.remove();
+  roleSubmenu=null;
   personActionsMenu?.remove();
   personActionsMenu=null;
 }
@@ -144,31 +183,45 @@ function showPersonActions(button, person) {
   closePersonActions();
   const popup=document.createElement('div');
   popup.className='person-actions-menu';
-  popup.innerHTML='<button type="button" class="person-change-role">Сменить роль</button>';
-  if(button.closest('.presenter-person')){
-    popup.classList.add('presenter-actions-menu');
-    popup.innerHTML=`
+  const primary=roleConfig.find(role=>role.name===primaryRole(person));
+  const multi=assignedRoles(person).length>1;
+  const fullMenu=isOrganizer(primary?.name);
+  if(fullMenu)popup.classList.add('presenter-actions-menu');
+  popup.innerHTML=`
       <button type="button" class="person-action-row person-change-role">
-        <span class="kit-icon24" aria-hidden="true">&#xeb6b;</span>Сменить роль
+        <span class="kit-icon24 role-glyph-multiple" aria-hidden="true">${String.fromCodePoint(primary?.icon||0xeb6b)}${multi?'<span class="role-glyph-star">*</span>':''}</span>
+        ${esc(primary?.name||'Участник')}
         <span class="person-action-arrow kit-icon" aria-hidden="true">&#xe9ab;</span>
-      </button>
+      </button>`;
+  if(fullMenu){
+    popup.insertAdjacentHTML('beforeend',`
       <div class="person-action-row"><span class="kit-icon24" aria-hidden="true">&#xea64;</span>Отправить приглашение</div>
       <div class="person-action-row"><span class="kit-icon24" aria-hidden="true">&#xe65d;</span>Отправить сообщение</div>
       <div class="person-action-row"><span class="kit-icon24" aria-hidden="true">&#xe616;</span>Подтвердить участие</div>
       <div class="person-action-row"><span class="kit-icon24" aria-hidden="true">&#xe693;</span>Видеозвонок</div>
       <div class="person-action-row person-action-danger"><span class="kit-icon24" aria-hidden="true">&#xe65c;</span>Удалить</div>
-      <button type="button" class="person-actions-close" aria-label="Закрыть меню"><img src="assets/quick-contact-close.svg" alt=""></button>`;
+      <button type="button" class="person-actions-close panel-close" aria-label="Закрыть меню"><img src="assets/a9caf.svg" alt=""></button>`);
     popup.querySelector('.person-actions-close').addEventListener('click',()=>{closePersonActions();button.focus();});
   }
   stage.append(popup);
   const a=button.getBoundingClientRect(),s=stage.getBoundingClientRect();
-  popup.style.left=`${Math.max(0,a.right-s.left-popup.offsetWidth)}px`;
-  popup.style.top=`${Math.min(a.bottom-s.top,stage.clientHeight-popup.offsetHeight)}px`;
-  popup.querySelector('.person-change-role').addEventListener('click',()=>{closePersonActions();openRoleEditor(person);});
+  const left=(fullMenu?(a.left+a.right)/2:a.right)-s.left-popup.offsetWidth;
+  const top=(fullMenu?(a.top+a.bottom)/2-22:a.bottom)-s.top;
+  const rightOverhang=fullMenu?14:0;
+  popup.style.left=`${Math.max(0,Math.min(left,stage.clientWidth-popup.offsetWidth-rightOverhang))}px`;
+  popup.style.top=`${Math.max(0,Math.min(top,stage.clientHeight-popup.offsetHeight))}px`;
+  const changeRole=popup.querySelector('.person-change-role');
+  changeRole.setAttribute('aria-haspopup','dialog');
+  changeRole.setAttribute('aria-expanded','false');
+  changeRole.addEventListener('mouseenter',()=>openRoleEditor(person,changeRole));
+  changeRole.addEventListener('click',()=>{
+    openRoleEditor(person,changeRole);
+    roleSubmenu?.focus();
+  });
   personActionsMenu=popup;
 }
 document.addEventListener('click',e=>{
-  if(personActionsMenu&&!personActionsMenu.contains(e.target)&&!e.target.closest('[data-edit-person]')){
+  if(personActionsMenu&&!personActionsMenu.contains(e.target)&&!roleSubmenu?.contains(e.target)&&!e.target.closest('[data-edit-person]')){
     closePersonActions();
   }
 });
@@ -193,13 +246,20 @@ function showRoleInfo(anchor){
   const names=person?assignedRoles(person):[anchor.getAttribute('aria-label')];
   const rights=person?personPermissions(person):effectivePermissions(names);
   const access=permissionAreas.map(([label,levels],i)=>`<div class="role-info-line"><span>${label}:</span><small>${levels[rights[i]]}</small></div>`).join('');
-  roleInfo.innerHTML=`<div class="role-info-content"><div class="role-info-roles"><div class="role-info-label">Роли:</div><div class="role-info-chips">${names.map(name=>`<span class="role-info-chip">${esc(name)}</span>`).join('')}</div></div>${access}</div><img class="role-info-nose" src="assets/role-info-nose.svg" alt="">`;
+  const multi=names.length>1;
+  if(multi)roleInfo.classList.add('role-info-multiple');
+  roleInfo.innerHTML=`<div class="role-info-content"><div class="role-info-roles"><div class="role-info-label">Роли:</div><div class="role-info-chips">${names.map(name=>`<span class="role-info-chip">${esc(name)}</span>`).join('')}</div></div>${access}</div><img class="role-info-nose" src="assets/${multi?'role-info-top-nose':'role-info-nose'}.svg" alt="">`;
   stage.append(roleInfo);anchor.setAttribute('aria-describedby',roleInfo.id);
   const a=anchor.getBoundingClientRect(),s=stage.getBoundingClientRect(),center=a.left-s.left+a.width/2;
-  const left=Math.max(6,Math.min(center-221,stage.clientWidth-364-6));roleInfo.style.left=`${left}px`;
+  const left=Math.max(6,Math.min(center-(multi?336:221),stage.clientWidth-364-6));roleInfo.style.left=`${left}px`;
   const bodyHeight=roleInfo.firstElementChild.offsetHeight;
   roleInfo.style.top=`${Math.max(0,a.top-s.top-bodyHeight-8)}px`;
   const nose=roleInfo.querySelector('.role-info-nose');
+  if(multi){
+    roleInfo.style.top=`${Math.max(0,Math.min(a.bottom-s.top+8,stage.clientHeight-bodyHeight-6))}px`;
+    nose.style.left=`${Math.max(10,Math.min(336,center-left-9))}px`;
+    return;
+  }
   nose.style.left=`${center-left-47}px`;
   nose.style.top=`${bodyHeight-1}px`;
 }
@@ -229,7 +289,7 @@ function openContacts(role){
   closeRoleInfo();
   closeMenu();closeContacts();activeRole=role;picked=pickRoleContacts(role);
   contactPanel=document.createElement('section');contactPanel.className='contact-panel';contactPanel.setAttribute('role','dialog');contactPanel.setAttribute('aria-label',`Выбор контактов — ${role.name}`);
-  contactPanel.innerHTML=`<div class="picker-main"><header class="picker-header"><div class="picker-top"><input class="picker-search" placeholder="Найти" aria-label="Найти контакт"><button class="picker-apply kit-icon24" aria-label="Добавить выбранные контакты">&#xe75e;</button></div><div class="picked-chips"></div><div class="picker-tabs"><button class="picker-tab kit-icon24" data-picker-tab="employees" title="Сотрудники" aria-label="Сотрудники">&#xeb6b;</button><button class="picker-tab selected" data-picker-tab="contacts"><span class="kit-icon24">&#xe90f;</span>Мои контакты</button></div></header><div class="picker-list"></div></div><aside class="picker-rail"><img class="picker-rail-art" src="assets/contact-picker-rail.png" alt=""><button class="picker-close" aria-label="Закрыть"></button></aside>`;
+  contactPanel.innerHTML=`<div class="picker-main"><header class="picker-header"><div class="picker-top"><input class="picker-search" placeholder="Найти" aria-label="Найти контакт"><button class="picker-apply kit-icon24" aria-label="Добавить выбранные контакты">&#xe75e;</button></div><div class="picked-chips"></div><div class="picker-tabs"><button class="picker-tab kit-icon24" data-picker-tab="employees" title="Сотрудники" aria-label="Сотрудники">&#xeb6b;</button><button class="picker-tab selected" data-picker-tab="contacts"><span class="kit-icon24">&#xe90f;</span>Мои контакты</button></div></header><div class="picker-list"></div></div><aside class="picker-rail"><img class="picker-rail-art" src="assets/contact-picker-rail.png" alt=""><button class="picker-close panel-close" aria-label="Закрыть"><img src="assets/a9caf.svg" alt=""></button></aside>`;
   stage.append(contactPanel);contactPanel.querySelector('.picker-search').readOnly=true;
   contactPanel.addEventListener('click',e=>{
     if(e.target.closest('.picker-close'))closeContacts();
@@ -246,22 +306,83 @@ function renderPicker(){
   list.innerHTML=categories+visible.map(p=>`<div class="contact-row">${avatar(p)}<span class="contact-info"><span>${esc(p.name)}</span><span>${esc(p.job)}</span></span></div>`).join('');
   contactPanel.querySelectorAll('[data-remove-pick]').forEach(b=>{b.disabled=true;});
 }
-function personRow(p,role){const host=role.name==='Ведущий';const status=p.status||'unknown';const remove=`<button class="remove-person kit-icon24" title="Удалить" aria-label="Удалить ${esc(p.name)}" data-remove-role="${role.name}" data-remove-person="${esc(p.id)}">&#xe65c;</button>`;return `<div class="role-person ${host?'presenter-person':''}${isOrganizer(role.name)?'':' participant-entry'}">${!isOrganizer(role.name)?`<input type="checkbox" class="viewer-selection-box" data-viewer-selection-id="${esc(p.id)}" aria-label="Выбрать ${esc(p.name)}" ${selectedViewers.has(p.id)?'checked':''}>`:''}<div class="person-avatar-wrap">${avatar(p)}<span class="${isOrganizer(role.name)?'person-question':'participant-badge '+status} kit-icon" title="Статус участника">${status==='unknown'?'&#xe9c9;':status==='yes'&&!isOrganizer(role.name)?'<img src="assets/participant-attending.svg" alt="">':'&#xe72c;' }</span></div><div class="person-info"><div class="person-name">${esc(p.name)}${assignedRoles(p).filter(name=>name!=='Участник').map(name=>roleIcon(roleConfig.find(r=>r.name===name))).join('')}</div><div class="person-detail">${esc(p.org||'')}</div><div class="person-detail">${esc(p.job||'')}</div></div><div class="presenter-hover-actions">${remove}<button class="presenter-more kit-icon24" data-edit-person="${esc(p.id)}" aria-label="Сменить роль" title="Сменить роль">&#xe9d9;</button></div></div>`;}
+function personRoleBadge(person){
+  const names=assignedRoles(person);
+  const primary=roleConfig.find(role=>role.name===primaryRole(person));
+  if(!primary||(!primary.icon&&names.length===1))return '';
+  const multi=names.length>1;
+  return `<span class="kit-icon role-glyph ${multi?'role-glyph-multiple':''}" data-role-info tabindex="0" aria-label="${esc(multi?names.join(', '):primary.name)}">${String.fromCodePoint(primary.icon||0xeb6b)}${multi?'<span class="role-glyph-star" aria-hidden="true">*</span>':''}</span>`;
+}
+function personRow(p,role){const host=role.name==='Ведущий';const status=p.status||'unknown';const remove=`<button class="remove-person kit-icon24" title="Удалить" aria-label="Удалить ${esc(p.name)}" data-remove-person="${esc(p.id)}">&#xe65c;</button>`;return `<div class="role-person ${host?'presenter-person':''}${isOrganizer(role.name)?'':' participant-entry'}">${!isOrganizer(role.name)?`<input type="checkbox" class="viewer-selection-box" data-viewer-selection-id="${esc(p.id)}" aria-label="Выбрать ${esc(p.name)}" ${selectedViewers.has(p.id)?'checked':''}>`:''}<div class="person-avatar-wrap">${avatar(p)}<span class="${isOrganizer(role.name)?'person-question':'participant-badge '+status} kit-icon" title="Статус участника">${status==='unknown'?'&#xe9c9;':status==='yes'&&!isOrganizer(role.name)?'<img src="assets/participant-attending.svg" alt="">':'&#xe72c;' }</span></div><div class="person-info"><div class="person-name"><span class="person-label" title="${esc(p.name)}">${esc(p.name)}</span>${personRoleBadge(p)}</div><div class="person-detail">${esc(p.org||'')}</div><div class="person-detail">${esc(p.job||'')}</div>${host&&p.education?.trim()?`<div class="person-detail presenter-education">${esc(p.education.trim())}</div>`:''}</div><div class="presenter-hover-actions">${remove}<button class="presenter-more kit-icon24" data-edit-person="${esc(p.id)}" aria-label="Сменить роль" title="Сменить роль">&#xe9d9;</button></div></div>`;}
+function matchesName(name,query){
+  const normalize=text=>text.toLowerCase().replace(/ё/g,'е');
+  const fullName=normalize(name);
+  return normalize(query.trim()).split(/\s+/).every(word=>fullName.includes(word));
+}
+const organizerSearchButton=hostTitle.querySelector('.search');
+const organizerSearch=document.createElement('input');
+organizerSearch.type='search';
+organizerSearch.className='organizer-search';
+organizerSearch.placeholder='Найти по ФИО';
+organizerSearch.setAttribute('aria-label','Поиск организаторов по ФИО');
+organizerSearch.hidden=true;
+organizerSearchButton.before(organizerSearch);
+organizerSearchButton.setAttribute('aria-expanded','false');
+const noOrganizers=document.createElement('div');
+noOrganizers.className='placeholder';
+noOrganizers.textContent='Никого не нашли';
+noOrganizers.hidden=true;
+rolesContainer.after(noOrganizers);
+function filterOrganizers(){
+  const query=organizerSearch.value.trim();
+  let count=0;
+  for(const group of rolesContainer.querySelectorAll('.role-group')){
+    let visible=0;
+    for(const row of group.querySelectorAll('.role-person')){
+      row.hidden=!matchesName(row.querySelector('.person-label').textContent,query);
+      if(!row.hidden)visible++;
+    }
+    group.hidden=!visible;
+    count+=visible;
+  }
+  blankHost.hidden=Boolean(query);
+  noOrganizers.hidden=!query||count>0;
+}
+function closeOrganizerSearch(){
+  organizerSearch.hidden=true;
+  organizerSearchButton.setAttribute('aria-expanded','false');
+  organizerSearch.value='';
+  filterOrganizers();
+}
+organizerSearchButton.addEventListener('click',()=>{
+  if(!organizerSearch.hidden){closeOrganizerSearch();return;}
+  closePresenterEditor();
+  organizerSearch.hidden=false;
+  organizerSearchButton.setAttribute('aria-expanded','true');
+  organizerSearch.focus();
+});
+organizerSearch.addEventListener('input',filterOrganizers);
+organizerSearch.addEventListener('keydown',e=>{
+  if(e.key==='Escape'){closeOrganizerSearch();organizerSearchButton.focus();}
+});
 function renderGroups(){
   closeRoleInfo();
+  selfHost.hidden=selectedByRole.get('Ведущий').some(person=>person.id===demoAuthor.id);
   const hosts=selectedByRole.get('Ведущий').filter(p=>primaryRole(p)==='Ведущий');blankHost.remove();blankHost.style.display=hosts.length&&!showBlankHost?'none':'';
   rolesContainer.innerHTML=roleConfig.map((r,i)=>{const list=isOrganizer(r.name)?selectedByRole.get(r.name).filter(p=>primaryRole(p)===r.name):[];if(!list.length)return '';return `<section class="role-group ${i===0?'host-group':''}">${i===0?'':`<div class="role-group-title">${r.name}<button class="round kit-icon" data-add-role="${i}" aria-label="Добавить: ${r.name}">&#xeadd;</button></div>`}<div class="role-people">${list.map(p=>personRow(p,r)).join('')}</div></section>`}).join('');
   if(hosts.length&&showBlankHost)rolesContainer.querySelector('.host-group').after(blankHost);else rolesContainer.before(blankHost);
+  filterOrganizers();
   renderParticipants();
   renderRoleView();
 }
 description.addEventListener('click',handleRoleRowAction);
 const selfHost=document.createElement('button');
 selfHost.type='button';
-selfHost.className='me';
+const hostActions=blankHost.querySelector('.me');
 selfHost.textContent='Я';
 selfHost.setAttribute('aria-label','Добавить себя ведущим');
-blankHost.querySelector('.me').replaceWith(selfHost);
+hostActions.firstChild.replaceWith(selfHost);
+hostActions.querySelector('.kit-icon').setAttribute('aria-hidden','true');
 const demoAuthor={
   id:'webinar-author',
   name:'Александра Лебедева',
@@ -271,14 +392,14 @@ const demoAuthor={
 };
 selfHost.addEventListener('click',()=>openPresenterEditor(0,demoAuthor));
 const roleButton=hostTitle.querySelector('.icon:not(.search)');roleButton.title='Добавить роль';roleButton.setAttribute('aria-label','Добавить роль');roleButton.setAttribute('aria-haspopup','menu');roleButton.setAttribute('aria-expanded','false');roleButton.addEventListener('click',e=>{e.stopPropagation();openRoleMenu(roleButton);});
-hostTitle.querySelector('.round').addEventListener('click',()=>{closeMenu();closeContacts();closePresenterEditor();showBlankHost=true;blankHost.querySelectorAll('input').forEach(input=>input.value='');renderGroups();});
+hostTitle.querySelector('.round').addEventListener('click',()=>{closeOrganizerSearch();closeMenu();closeContacts();closePresenterEditor();showBlankHost=true;blankHost.querySelectorAll('input').forEach(input=>input.value='');renderGroups();});
 document.addEventListener('click',e=>{if(menu&&!menu.contains(e.target)&&!roleButton.contains(e.target))closeMenu();});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeMenu();closeContacts();closePresenterEditor();closePersonActions();}});
 const modeRadios=document.querySelectorAll('input[name=representation]');modeRadios[1].disabled=false;
 function applyMode(mode){
+  closeOrganizerSearch();
   resetBroadcast();
   showBlankHost=false;
-  roleOrder.clear();
   statusFilter='all';
   sortParticipants=false;
   viewerQuery='';
@@ -303,12 +424,33 @@ function applyMode(mode){
     }
     selectedByRole.set('Участник',viewers);
   }
-  document.querySelector('#publish').textContent=mode?'Перепубликовать':'Опубликовать';
+  document.querySelector('#publish').textContent=mode?'Переопубликовать':'Опубликовать';
   closeMenu();closeContacts();closePresenterEditor();renderGroups();
 }
 modeRadios[0].closest('label').insertAdjacentHTML('afterend','<label><input type="radio" name="representation" data-no-responses>Никто не ответил</label>');
 modeRadios[1].closest('.option').insertAdjacentHTML('beforeend','<label><input type="radio" name="representation">Максимальное</label>');
-system.querySelectorAll('input[name=representation]').forEach((radio,i)=>radio.addEventListener('change',()=>applyMode(radio.hasAttribute('data-no-responses')?3:Math.max(0,i-1))));
+const [emptyMode,noResponsesMode,typicalMode,maximumMode]=system.querySelectorAll('input[name=representation]');
+const participantModes=[noResponsesMode,maximumMode];
+let activeMode=emptyMode;
+[emptyMode,typicalMode,maximumMode,noResponsesMode].forEach((radio,mode)=>{
+  radio.addEventListener('change',()=>{activeMode=radio;applyMode(mode);});
+});
+function syncDemoOptions(){
+  const onDescription=document.querySelector('[data-panel=description]').getAttribute('aria-selected')==='true';
+  system.classList.toggle('description-options',onDescription);
+  const visibleMode=onDescription&&participantModes.includes(activeMode)?typicalMode:activeMode;
+  visibleMode.checked=true;
+}
+participantModes.forEach(radio=>radio.closest('label').classList.add('participant-mode'));
+document.querySelectorAll('[data-panel]').forEach(tab=>tab.addEventListener('click',()=>{
+  if(tab.dataset.panel!=='description'){
+    closePresenterEditor();
+    closeOrganizerSearch();
+    closeRoleInfo();
+  }
+  syncDemoOptions();
+}));
+syncDemoOptions();
 // Quick-add form uses the placeholder until a contact is selected.
 let presenterEditor=null, pendingPresenter=null;
 const quickContacts=[
@@ -323,16 +465,17 @@ const quickContacts=[
 function closePresenterEditor(){presenterEditor?.remove();presenterEditor=null;pendingPresenter=null;}
 function showQuickSuggestions(value){
   const pop=presenterEditor.querySelector('.quick-contact-popover');
-  pop.hidden=!value.trim();
+  const matches=value.trim()?contactPool().filter(p=>matchesName(p.name,value)).slice(0,7):[];
+  pop.hidden=!matches.length;
   if(pop.hidden)return;
-  pop.innerHTML=quickContacts.map(person=>`<button type="button" class="quick-contact ${person.org?'has-details':''}" data-quick-id="${person.id}">
+  pop.innerHTML=matches.map(person=>`<button type="button" class="quick-contact ${person.org?'has-details':''}" data-quick-id="${person.id}">
     ${avatar(person)}
     <span class="quick-contact-text">
       <span class="quick-contact-heading"><span class="quick-contact-name">${esc(person.name)}</span>${person.job?`<small>${esc(person.job)}</small>`:''}</span>
       ${person.org?`<small>${esc(person.org)}</small>`:''}
     </span>
   </button>`).join('')+`<div class="quick-contact-footer"><button type="button" data-open-contacts="employees">Сотрудники</button><button type="button" data-open-contacts="contacts">Мои контакты</button></div>
-  <button type="button" class="quick-contact-close" aria-label="Закрыть подсказки"><img src="assets/quick-contact-close.svg" alt=""></button>`;
+  <button type="button" class="quick-contact-close panel-close" aria-label="Закрыть подсказки"><img src="assets/a9caf.svg" alt=""></button>`;
   pop.style.top='';
   const overflow=pop.getBoundingClientRect().bottom-stage.getBoundingClientRect().bottom;
   if(overflow>0){
@@ -340,27 +483,80 @@ function showQuickSuggestions(value){
     pop.style.top=`${roomAbove>=pop.offsetHeight+4?-pop.offsetHeight-4:27-overflow-8}px`;
   }
 }
-function openPresenterEditor(initialField=0,person=null){
-  if(presenterEditor){presenterEditor.querySelectorAll('.quick-fields input')[initialField]?.focus();return;}
-  closeMenu();pendingPresenter=person;
+rolesContainer.addEventListener('click',e=>{
+  const row=e.target.closest('.presenter-person');
+  if(!row||e.target.closest('button,[data-role-info]'))return;
+  const person=selectedByRole.get('Ведущий').find(p=>p.id===row.querySelector('[data-edit-person]').dataset.editPerson);
+  if(person)openPresenterEditor(0,person,row);
+});
+function openPresenterEditor(initialField=0,person=null,anchor=blankHost){
+  if(presenterEditor){
+    if(person&&pendingPresenter?.id===person.id)return;
+    closePresenterEditor();
+  }
+  closeMenu();
+  if(person)person=webinarPeople().find(p=>p.id===person.id)||person;
+  pendingPresenter=person;
   presenterEditor=document.createElement('section');presenterEditor.className='presenter-editor';presenterEditor.setAttribute('role','dialog');presenterEditor.setAttribute('aria-label','Редактирование ведущего');
-  presenterEditor.innerHTML=`<div class="editor-header"><span>Ведущий</span><div><button class="editor-apply" aria-label="Сохранить ведущего"><img src="assets/presenter-save-circle.svg" alt=""><img class="editor-save-check" src="assets/presenter-save-check.svg" alt=""></button><button class="editor-cancel kit-icon24" aria-label="Отменить">&#xe66c;</button></div></div><div class="editor-body"><div class="editor-avatar"></div><div class="quick-fields"><input aria-label="ФИО" placeholder="ФИО"><button type="button" class="editor-contact-picker kit-icon" data-open-contacts="contacts" aria-label="Выбрать ведущего из контактов">&#xea90;</button><input aria-label="Должность" placeholder="Должность"><input aria-label="Организация" placeholder="Организация"><input aria-label="Образование, опыт работы или достижения" placeholder="Образование, опыт работы или достижения"><div class="quick-contact-popover" hidden></div></div></div>`;
+  presenterEditor.innerHTML=`<div class="editor-header"><span>Ведущий</span><div><button class="editor-apply" aria-label="Сохранить ведущего"><img src="assets/presenter-save-circle.svg" alt=""><img class="editor-save-check" src="assets/presenter-save-check.svg" alt=""></button><button class="editor-cancel panel-close" aria-label="Отменить"><img src="assets/a9caf.svg" alt=""></button></div></div><div class="editor-body"><div class="editor-avatar"></div><div class="quick-fields"><input aria-label="ФИО" placeholder="ФИО"><button type="button" class="editor-contact-picker kit-icon" data-open-contacts="contacts" aria-label="Выбрать ведущего из контактов">&#xea90;</button><input aria-label="Должность" placeholder="Должность"><input aria-label="Организация" placeholder="Организация"><input aria-label="Образование, опыт работы или достижения" placeholder="Образование, опыт работы или достижения"><div class="quick-contact-popover" hidden></div></div></div>`;
   const editorAvatar=presenterEditor.querySelector('.editor-avatar');
   const placeholder=blankHost.querySelector('.avatar').cloneNode(true);
   if(person)editorAvatar.innerHTML=avatar(person);
   else editorAvatar.append(placeholder);
   stage.append(presenterEditor);
-  const b=blankHost.getBoundingClientRect(),s=stage.getBoundingClientRect();presenterEditor.style.left=`${b.left-s.left-6}px`;presenterEditor.style.top=`${Math.max(0,b.top-s.top-(showBlankHost&&selectedByRole.get('Ведущий').length?0:38))}px`;
+  const b=anchor.getBoundingClientRect(),s=stage.getBoundingClientRect();
+  const editing=anchor!==blankHost;
+  presenterEditor.style.left=`${b.left-s.left-(editing?0:6)}px`;
+  const top=b.top-s.top-(editing?32:showBlankHost&&selectedByRole.get('Ведущий').length?0:38);
+  presenterEditor.style.top=`${Math.max(0,Math.min(top,stage.clientHeight-presenterEditor.offsetHeight))}px`;
   const fields=presenterEditor.querySelectorAll('.quick-fields input');
-  if(person){
-    fields[0].value=person.name;
-    fields[1].value=person.job;
-    fields[2].value=person.org;
-    fields[3].value=person.education;
+  const picker=presenterEditor.querySelector('.editor-contact-picker');
+  function fillPresenter(p){
+    pendingPresenter=p;
+    fields[0].value=p.name;
+    fields[1].value=p.job||'';
+    fields[2].value=p.org||'';
+    fields[3].value=p.education||'';
+    fields[0].disabled=fields[0].readOnly=!p.id.startsWith('manual-');
+    picker.disabled=editing||fields[0].readOnly;
   }
+  if(person)fillPresenter(person);
+  if(fields[0].readOnly&&initialField===0)initialField=1;
   fields[initialField]?.focus();fields[initialField]?.select();
-  fields[0].addEventListener('input',()=>{pendingPresenter=null;editorAvatar.replaceChildren(placeholder);showQuickSuggestions(fields[0].value);});
-  presenterEditor.addEventListener('click',e=>{if(e.target.closest('.quick-contact-close')){presenterEditor.querySelector('.quick-contact-popover').hidden=true;fields[0].focus();return;}const row=e.target.closest('[data-quick-id]'),open=e.target.closest('[data-open-contacts]');if(row){pendingPresenter=quickContacts.find(p=>p.id===row.dataset.quickId);editorAvatar.innerHTML=avatar(pendingPresenter);fields[0].value=pendingPresenter.name;fields[1].value=pendingPresenter.job;fields[2].value=pendingPresenter.org;presenterEditor.querySelector('.quick-contact-popover').hidden=true;return;}if(open){closePresenterEditor();openContacts(roleConfig[0]);return;}if(e.target.closest('.editor-cancel')){closePresenterEditor();return;}if(e.target.closest('.editor-apply')){const name=fields[0].value.trim();if(!name)return;const p={...(pendingPresenter||{id:'manual-'+Date.now()}),name,job:fields[1].value,org:fields[2].value,education:fields[3].value};const hosts=selectedByRole.get('Ведущий');const existing=hosts.findIndex(host=>host.id===p.id);if(existing<0)hosts.push(p);else hosts[existing]=p;showBlankHost=false;closePresenterEditor();renderGroups();}});
+  fields[0].addEventListener('input',()=>{
+    if(fields[0].readOnly||editing)return;
+    pendingPresenter=null;
+    showQuickSuggestions(fields[0].value);
+  });
+  presenterEditor.addEventListener('click',e=>{
+    const pop=presenterEditor.querySelector('.quick-contact-popover');
+    if(e.target.closest('.quick-contact-close')){pop.hidden=true;fields[0].focus();return;}
+    const row=e.target.closest('[data-quick-id]');
+    if(row){
+      const id=row.dataset.quickId;
+      fillPresenter(webinarPeople().find(p=>p.id===id)||contactPool().find(p=>p.id===id));
+      editorAvatar.innerHTML=avatar(pendingPresenter);
+      pop.hidden=true;
+      fields[1].focus();
+      return;
+    }
+    if(e.target.closest('[data-open-contacts]')){closePresenterEditor();openContacts(roleConfig[0]);return;}
+    if(e.target.closest('.editor-cancel')){closePresenterEditor();return;}
+    if(!e.target.closest('.editor-apply'))return;
+    const name=fields[0].readOnly?pendingPresenter.name:fields[0].value.trim();
+    if(!name)return;
+    const p={...(pendingPresenter||{id:'manual-'+Date.now()}),name,job:fields[1].value,org:fields[2].value,education:fields[3].value};
+    const roles=assignedRoles(p).filter(name=>name!=='Участник');
+    if(!roles.includes('Ведущий'))roles.push('Ведущий');
+    selectedViewers.delete(p.id);
+    for(const list of selectedByRole.values()){
+      const index=list.findIndex(item=>item.id===p.id);
+      if(index>=0)list[index]={...list[index],...p};
+    }
+    showBlankHost=false;
+    closePresenterEditor();
+    updatePersonRoles(p,roles);
+  });
 }
 blankHost.querySelectorAll('.fields input').forEach((field,i)=>field.addEventListener('focus',()=>openPresenterEditor(i)));
 // The participant tab follows the two observed prototype states.
@@ -426,11 +622,14 @@ function handleRoleRowAction(e){
     else openRoleEditor(person);
     return;
   }
-  if(!canEditRole(person,button.dataset.removeRole)||(broadcastState==='live'&&fullBroadcast(button.dataset.removeRole)))return;
-  if(button.dataset.removeRole==='Участник'){
-    selectedByRole.set('Участник',selectedByRole.get('Участник').filter(p=>p.id!==id));
-    renderGroups();
-  }else updatePersonRoles(person,assignedRoles(person).filter(name=>name!==button.dataset.removeRole));
+  const roles=assignedRoles(person);
+  if(roles.some(name=>!canEditRole(person,name)||(broadcastState==='live'&&fullBroadcast(name))))return;
+  for(const name of roles){
+    selectedByRole.set(name,selectedByRole.get(name).filter(p=>p.id!==id));
+  }
+  selectedViewers.delete(id);
+  disconnected.delete(id);
+  renderGroups();
 }
 
 function renderParticipants(){
